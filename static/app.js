@@ -608,11 +608,27 @@ async function fetchRank(k) {
   updateSliderFill($("rankSlider"));
   $("rankScrubVal").textContent = `k = ${k} / ${maxR}`;
 
-  const res = await fetch(
-    `/api/rank?session_id=${encodeURIComponent(state.sessionId)}&k=${k}&source=${state.compressSource}&sample_id=${encodeURIComponent(state.sampleId)}`
-  );
+  const reqSampleId = state.sampleId;
+  const customMaskPng =
+    state.compressSource === "damaged" && state.hasBrushMask
+      ? $("drawCanvas").toDataURL("image/png")
+      : null;
+
+  const res = await fetch("/api/rank", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      session_id: state.sessionId,
+      sample_id: reqSampleId,
+      truth_image_png: reqSampleId === "upload" ? state.originalImg : null,
+      damage_config: state.compressSource === "damaged" ? state.damage : null,
+      custom_mask_png: customMaskPng,
+      k,
+      source: state.compressSource,
+    }),
+  });
   const data = await res.json();
-  if (token !== state.rankReqToken) return;
+  if (token !== state.rankReqToken || state.sampleId !== reqSampleId) return;
 
   state.reconstructedImg = data.image;
   state.errorMapImg = data.error_map;
@@ -637,10 +653,20 @@ async function fetchEigenLayer(idx) {
   state.layerIndex = idx;
   $("layerSlider").value = idx;
   updateSliderFill($("layerSlider"));
-  const res = await fetch(
-    `/api/eigen-layer?session_id=${encodeURIComponent(state.sessionId)}&index=${idx}&source=original&sample_id=${encodeURIComponent(state.sampleId)}`
-  );
+  const reqSampleId = state.sampleId;
+  const res = await fetch("/api/eigen-layer", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      session_id: state.sessionId,
+      sample_id: reqSampleId,
+      truth_image_png: reqSampleId === "upload" ? state.originalImg : null,
+      index: idx,
+      source: "original",
+    }),
+  });
   const data = await res.json();
+  if (state.sampleId !== reqSampleId) return;
   state.layerSingleImg = data.layer_image;
   state.layerCumImg = data.cumulative_image;
   state.reconstructedImg = data.cumulative_image;
@@ -747,10 +773,23 @@ function getActiveSpectrum() {
 
 async function refreshCompareGrid() {
   const src = state.mode === "compress" ? state.compressSource : "original";
-  const res = await fetch(
-    `/api/compare-ranks?session_id=${encodeURIComponent(state.sessionId)}&source=${src}&sample_id=${encodeURIComponent(state.sampleId)}`
-  );
+  const reqSampleId = state.sampleId;
+  const customMaskPng =
+    src === "damaged" && state.hasBrushMask ? $("drawCanvas").toDataURL("image/png") : null;
+  const res = await fetch("/api/compare-ranks", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      session_id: state.sessionId,
+      sample_id: reqSampleId,
+      truth_image_png: reqSampleId === "upload" ? state.originalImg : null,
+      damage_config: src === "damaged" ? state.damage : null,
+      custom_mask_png: customMaskPng,
+      source: src,
+    }),
+  });
   const data = await res.json();
+  if (state.sampleId !== reqSampleId) return;
   const grid = $("compareGrid");
   grid.innerHTML = "";
   for (const card of data.cards) {
@@ -811,8 +850,18 @@ function refreshMathTab(storageOverride = null, gdOverride = null) {
 }
 
 async function refreshMatrixEntries() {
-  const res = await fetch(`/api/matrix-entries?session_id=${encodeURIComponent(state.sessionId)}&sample_id=${encodeURIComponent(state.sampleId)}`);
+  const reqSampleId = state.sampleId;
+  const res = await fetch("/api/matrix-entries", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      session_id: state.sessionId,
+      sample_id: reqSampleId,
+      truth_image_png: reqSampleId === "upload" ? state.originalImg : null,
+    }),
+  });
   const data = await res.json();
+  if (state.sampleId !== reqSampleId) return;
   const tbody = $("entriesTable").querySelector("tbody");
   tbody.innerHTML = "";
   // Show up to 16 entries prioritizing missing ones first so the demo pops!

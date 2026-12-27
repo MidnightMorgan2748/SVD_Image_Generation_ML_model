@@ -370,6 +370,72 @@ async def apply_damage_route(req: DamageRequest) -> dict[str, Any]:
     }
 
 
+class RankRequest(BaseModel):
+    session_id: str = "default"
+    sample_id: str | None = None
+    truth_image_png: str | None = None
+    damage_config: dict[str, Any] | None = None
+    custom_mask_png: str | None = None
+    k: int = Field(16, ge=1, le=300)
+    source: str = "original"
+
+
+class EigenLayerRequest(BaseModel):
+    session_id: str = "default"
+    sample_id: str | None = None
+    truth_image_png: str | None = None
+    index: int = Field(1, ge=1, le=300)
+    source: str = "original"
+
+
+class CompareRanksRequest(BaseModel):
+    session_id: str = "default"
+    sample_id: str | None = None
+    truth_image_png: str | None = None
+    damage_config: dict[str, Any] | None = None
+    custom_mask_png: str | None = None
+    source: str = "original"
+    ranks: str | None = None
+
+
+class MatrixEntriesRequest(BaseModel):
+    session_id: str = "default"
+    sample_id: str | None = None
+    truth_image_png: str | None = None
+
+
+def _ensure_damage_applied(
+    session: EngineSession,
+    damage_config: dict[str, Any] | None,
+    custom_mask_png: str | None,
+) -> None:
+    if damage_config is None:
+        return
+    h, w = session.truth.shape[:2]
+    damaged, mask = apply_damage(
+        session.truth,
+        keep_pct=float(damage_config.get("keep_pct", 100.0)),
+        gaussian_noise=float(damage_config.get("gaussian_noise", 0.0)),
+        salt_pepper=float(damage_config.get("salt_pepper", 0.0)),
+        scanlines=int(damage_config.get("scanlines", 0)),
+        cloud_blobs=int(damage_config.get("cloud_blobs", 0)),
+        redaction_bars=int(damage_config.get("redaction_bars", 0)),
+        blocks=damage_config.get("blocks") or [],
+        seed=int(damage_config.get("seed", 42)),
+    )
+    if custom_mask_png:
+        brush_obs = _decode_custom_mask(custom_mask_png, h, w)
+        mask &= brush_obs
+        damaged[~mask] = 0.0
+    if not np.any(mask):
+        mask[h // 2, w // 2] = True
+        damaged[h // 2, w // 2] = session.truth[h // 2, w // 2]
+    session.damaged = damaged
+    session.mask = mask
+    session.damaged_cache = compute_svd_cache(damaged)
+    session.last_noise_level = float(damage_config.get("gaussian_noise", 0.0)) + float(damage_config.get("salt_pepper", 0.0))
+
+
 @app.get("/api/rank")
 async def get_rank_reconstruction(
     session_id: str = Query("default"),
@@ -378,6 +444,18 @@ async def get_rank_reconstruction(
     sample_id: str | None = Query(None),
 ) -> dict[str, Any]:
     session = _get_session(session_id, sample_id=sample_id)
+    return _compute_rank_payload(session, k, source)
+
+
+@app.post("/api/rank")
+async def post_rank_reconstruction(req: RankRequest) -> dict[str, Any]:
+    session = _get_session(req.session_id, sample_id=req.sample_id, truth_image_png=req.truth_image_png)
+    if req.source == "damaged" and req.damage_config is not None:
+        _ensure_damage_applied(session, req.damage_config, req.custom_mask_png)
+    return _compute_rank_payload(session, req.k, req.source)
+
+
+def _compute_rank_payload(session: EngineSession, k: int, source: str) -> dict[str, Any]:
     cache = session.damaged_cache if source == "damaged" else session.truth_cache
     k_clamped = max(1, min(k, cache.max_rank))
     est = reconstruct_rank_k(cache, k_clamped)
@@ -411,6 +489,16 @@ async def get_eigen_layer(
     sample_id: str | None = Query(None),
 ) -> dict[str, Any]:
     session = _get_session(session_id, sample_id=sample_id)
+    return _compute_eigen_payload(session, index, source)
+
+
+@app.post("/api/eigen-layer")
+async def post_eigen_layer(req: EigenLayerRequest) -> dict[str, Any]:
+    session = _get_session(req.session_id, sample_id=req.sample_id, truth_image_png=req.truth_image_png)
+    return _compute_eigen_payload(session, req.index, req.source)
+
+
+def _compute_eigen_payload(session: EngineSession, index: int, source: str) -> dict[str, Any]:
     cache = session.damaged_cache if source == "damaged" else session.truth_cache
     idx = max(1, min(index, cache.max_rank))
     layer_vis, cum_img, sigma_val = reconstruct_eigen_layer(cache, idx)
@@ -438,6 +526,18 @@ async def compare_ranks(
     sample_id: str | None = Query(None),
 ) -> dict[str, Any]:
     session = _get_session(session_id, sample_id=sample_id)
+    return _compute_compare_payload(session, source, ranks)
+
+
+@app.post("/api/compare-ranks")
+async def post_compare_ranks(req: CompareRanksRequest) -> dict[str, Any]:
+    session = _get_session(req.session_id, sample_id=req.sample_id, truth_image_png=req.truth_image_png)
+    if req.source == "damaged" and req.damage_config is not None:
+        _ensure_damage_applied(session, req.damage_config, req.custom_mask_png)
+    return _compute_compare_payload(session, req.source, req.ranks)
+
+
+def _compute_compare_payload(session: EngineSession, source: str, ranks: str | None) -> dict[str, Any]:
     cache = session.damaged_cache if source == "damaged" else session.truth_cache
     if ranks:
         parsed = [int(x.strip()) for x in ranks.split(",") if x.strip().isdigit()]
@@ -544,6 +644,16 @@ async def get_matrix_entries(
 ) -> JSONResponse:
     """Return a crisp 8x6 slice of actual numeric matrix entries (Truth / Damaged / Recovered)."""
     session = _get_session(session_id, sample_id=sample_id)
+    return _compute_matrix_entries_payload(session)
+
+
+@app.post("/api/matrix-entries")
+async def post_matrix_entries(req: MatrixEntriesRequest) -> JSONResponse:
+    session = _get_session(req.session_id, sample_id=req.sample_id, truth_image_png=req.truth_image_png)
+    return _compute_matrix_entries_payload(session)
+
+
+def _compute_matrix_entries_payload(session: EngineSession) -> JSONResponse:
     h, w = session.truth.shape[:2]
     # Convert luminance to [-2, +2] sensor anomaly scale for intuitive scientific display
     def to_scalar(arr: np.ndarray) -> np.ndarray:
