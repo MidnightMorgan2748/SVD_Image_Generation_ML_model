@@ -72,6 +72,13 @@ def _decode_image_data_url(data_url: str, max_dim: int = 240) -> np.ndarray:
     return load_uploaded_image(raw, max_dim=max_dim)
 
 
+import hashlib
+
+
+def _upload_fingerprint(arr: np.ndarray) -> str:
+    return hashlib.sha1(np.ascontiguousarray(arr, dtype=np.float32).tobytes()).hexdigest()[:16]
+
+
 def _get_session(
     session_id: str,
     sample_id: str | None = None,
@@ -80,6 +87,27 @@ def _get_session(
     """Return cached session, or rebuild the exact requested sample on serverless cold starts."""
     existing = SESSIONS.get(session_id)
     if existing is not None:
+        if sample_id == "upload" and truth_image_png:
+            # Verify the cached upload actually matches the requested image
+            arr = _decode_image_data_url(truth_image_png, max_dim=260)
+            if existing.sample_id == "upload" and _upload_fingerprint(existing.truth) == _upload_fingerprint(arr):
+                return existing
+            # Otherwise replace stale cached upload immediately
+            meta = {
+                "id": "upload",
+                "name": existing.meta.get("name", "Uploaded Image") if existing.sample_id == "upload" else "Uploaded Image",
+                "category": "Custom Image",
+                "badge": "User Upload",
+                "description": f"Custom uploaded image ({arr.shape[1]}×{arr.shape[0]}).",
+                "recommended_rank": min(20, min(arr.shape[:2])),
+                "recommended_preset": "tiny_10pct",
+                "height": int(arr.shape[0]),
+                "width": int(arr.shape[1]),
+                "channels": int(arr.shape[2]),
+            }
+            sess = _build_session("upload", meta, arr)
+            SESSIONS[session_id] = sess
+            return sess
         if sample_id and sample_id != "upload" and existing.sample_id != sample_id:
             existing = None
         else:

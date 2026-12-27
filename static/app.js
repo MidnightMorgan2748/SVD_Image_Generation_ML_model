@@ -221,6 +221,10 @@ async function handleUpload(file) {
   if (!file) return;
   cancelStream();
   stopLayerAnim();
+  clearTimeout(state.damageTimer);
+  // Rotate sessionId on every new upload so no warm container can ever serve a previous upload!
+  state.sessionId = "lab-" + Math.random().toString(36).slice(2, 10) + "-" + Date.now().toString(36);
+  state.rankReqToken++;
   const fd = new FormData();
   fd.append("file", file);
   fd.append("session_id", state.sessionId);
