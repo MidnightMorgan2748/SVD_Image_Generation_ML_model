@@ -151,6 +151,8 @@ function applySessionPayload(data) {
   state.tradeoffCurve = data.tradeoff_curve || [];
   state.lastObservedPct = 100;
   state.convergenceHistory = [];
+  state.hasReconstructed = false;
+  clearTimeout(state.damageTimer);
 
   // Reset damage UI
   state.damage = {
@@ -265,7 +267,9 @@ function updateViewport() {
         : `Mode σ${state.layerIndex}`
       : state.mode === "compress"
       ? `Rank-${state.rank} SVD`
-      : "SVD Reconstructed";
+      : state.hasReconstructed
+      ? "SVD Reconstructed"
+      : "Original (click Reconstruct)";
 
   const showMaskHere =
     state.showMask &&
@@ -414,12 +418,15 @@ function scheduleDamage(delay = 90) {
 async function applyDamageNow() {
   const canvas = $("drawCanvas");
   const customMaskPng = state.hasBrushMask ? canvas.toDataURL("image/png") : null;
+  const reqSampleId = state.sampleId;
 
   const res = await fetch("/api/damage", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
       session_id: state.sessionId,
+      sample_id: reqSampleId,
+      truth_image_png: reqSampleId === "upload" ? state.originalImg : null,
       keep_pct: Number(state.damage.keep_pct),
       gaussian_noise: Number(state.damage.gaussian_noise),
       salt_pepper: Number(state.damage.salt_pepper),
@@ -431,21 +438,29 @@ async function applyDamageNow() {
       seed: state.damage.seed,
     }),
   });
+  if (!res.ok) {
+    showToast("Could not apply damage — please retry");
+    return null;
+  }
   const data = await res.json();
+  // Guard against a stale response arriving after the user switched datasets
+  if (state.sampleId !== reqSampleId) return null;
+
   state.damagedImg = data.damaged_image;
   state.maskOverlayImg = data.mask_overlay;
   state.errorMapImg = data.error_map;
   state.lastObservedPct = data.observed_pct;
   state.damagedSpectrum = data.damaged_spectrum;
   state.lastMetrics = data.metrics;
+  state.hasReconstructed = false;
 
-  // Clear preview brush canvas because server maskOverlay now shows exact mask!
+  // Hide preview brush canvas once server maskOverlay renders the exact mask
   if (state.hasBrushMask) {
-    const ctx = canvas.getContext("2d");
-    // Wait: keep brush mask stored? No! Convert to persistent blocks or keep hidden copy.
-    // Simple: keep canvas as source-of-truth while faintly transparent so subsequent strokes accumulate!
     canvas.style.opacity = "0";
   }
+
+  const erasedPct = (100 - data.observed_pct).toFixed(1);
+  $("iterTelemetry").textContent = `${data.observed_pct.toFixed(1)}% observed • ${erasedPct}% erased • Baseline PSNR ${data.metrics.psnr.toFixed(1)} dB`;
 
   if (state.mode === "compress" && state.compressSource === "damaged") {
     fetchRank(state.rank);
@@ -502,12 +517,18 @@ async function runReconstruction() {
   $("statusText").innerHTML = `Running <strong>${algo === "soft_impute" ? "Soft-Impute SVT" : algo === "hard_impute" ? "Iterative Rank-k" : "Gavish-Donoho"}</strong>…`;
 
   try {
+    const canvas = $("drawCanvas");
+    const customMaskPng = state.hasBrushMask ? canvas.toDataURL("image/png") : null;
     const res = await fetch("/api/reconstruct-stream", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       signal: state.streamAbort.signal,
       body: JSON.stringify({
         session_id: state.sessionId,
+        sample_id: state.sampleId,
+        truth_image_png: state.sampleId === "upload" ? state.originalImg : null,
+        damage_config: state.damage,
+        custom_mask_png: customMaskPng,
         algorithm: algo,
         rank,
         iterations,
@@ -545,6 +566,7 @@ async function runReconstruction() {
 
 function handleStreamFrame(frame) {
   state.reconstructedImg = frame.image;
+  state.hasReconstructed = true;
   if (frame.error_map) state.errorMapImg = frame.error_map;
   state.lastMetrics = frame.metrics;
 
@@ -587,7 +609,7 @@ async function fetchRank(k) {
   $("rankScrubVal").textContent = `k = ${k} / ${maxR}`;
 
   const res = await fetch(
-    `/api/rank?session_id=${encodeURIComponent(state.sessionId)}&k=${k}&source=${state.compressSource}`
+    `/api/rank?session_id=${encodeURIComponent(state.sessionId)}&k=${k}&source=${state.compressSource}&sample_id=${encodeURIComponent(state.sampleId)}`
   );
   const data = await res.json();
   if (token !== state.rankReqToken) return;
@@ -616,7 +638,7 @@ async function fetchEigenLayer(idx) {
   $("layerSlider").value = idx;
   updateSliderFill($("layerSlider"));
   const res = await fetch(
-    `/api/eigen-layer?session_id=${encodeURIComponent(state.sessionId)}&index=${idx}&source=original`
+    `/api/eigen-layer?session_id=${encodeURIComponent(state.sessionId)}&index=${idx}&source=original&sample_id=${encodeURIComponent(state.sampleId)}`
   );
   const data = await res.json();
   state.layerSingleImg = data.layer_image;
@@ -726,7 +748,7 @@ function getActiveSpectrum() {
 async function refreshCompareGrid() {
   const src = state.mode === "compress" ? state.compressSource : "original";
   const res = await fetch(
-    `/api/compare-ranks?session_id=${encodeURIComponent(state.sessionId)}&source=${src}`
+    `/api/compare-ranks?session_id=${encodeURIComponent(state.sessionId)}&source=${src}&sample_id=${encodeURIComponent(state.sampleId)}`
   );
   const data = await res.json();
   const grid = $("compareGrid");
@@ -789,7 +811,7 @@ function refreshMathTab(storageOverride = null, gdOverride = null) {
 }
 
 async function refreshMatrixEntries() {
-  const res = await fetch(`/api/matrix-entries?session_id=${encodeURIComponent(state.sessionId)}`);
+  const res = await fetch(`/api/matrix-entries?session_id=${encodeURIComponent(state.sessionId)}&sample_id=${encodeURIComponent(state.sampleId)}`);
   const data = await res.json();
   const tbody = $("entriesTable").querySelector("tbody");
   tbody.innerHTML = "";

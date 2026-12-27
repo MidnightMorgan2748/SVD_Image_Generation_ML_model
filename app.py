@@ -62,12 +62,54 @@ SESSIONS: dict[str, EngineSession] = {}
 MAX_SESSIONS = 20
 
 
-def _get_session(session_id: str) -> EngineSession:
-    if session_id not in SESSIONS:
-        # Auto-bootstrap default session with Brutalist Pavilion so API works cold
-        arr, meta = generate_sample("architecture")
-        SESSIONS[session_id] = _build_session("architecture", meta, arr)
-    return SESSIONS[session_id]
+def _decode_image_data_url(data_url: str, max_dim: int = 240) -> np.ndarray:
+    """Decode a base64 PNG/JPG data URL into a normalized [0, 1] RGB array."""
+    if "," in data_url:
+        _, b64 = data_url.split(",", 1)
+    else:
+        b64 = data_url
+    raw = base64.b64decode(b64)
+    return load_uploaded_image(raw, max_dim=max_dim)
+
+
+def _get_session(
+    session_id: str,
+    sample_id: str | None = None,
+    truth_image_png: str | None = None,
+) -> EngineSession:
+    """Return cached session, or rebuild the exact requested sample on serverless cold starts."""
+    existing = SESSIONS.get(session_id)
+    if existing is not None:
+        if sample_id and sample_id != "upload" and existing.sample_id != sample_id:
+            existing = None
+        else:
+            return existing
+
+    # Rebuild exact uploaded image if provided (stateless Vercel fallback)
+    if truth_image_png and (sample_id == "upload" or not sample_id):
+        arr = _decode_image_data_url(truth_image_png, max_dim=260)
+        meta = {
+            "id": "upload",
+            "name": "Uploaded Image",
+            "category": "Custom Image",
+            "badge": "User Upload",
+            "description": f"Custom uploaded image ({arr.shape[1]}×{arr.shape[0]}).",
+            "recommended_rank": min(20, min(arr.shape[:2])),
+            "recommended_preset": "tiny_10pct",
+            "height": int(arr.shape[0]),
+            "width": int(arr.shape[1]),
+            "channels": int(arr.shape[2]),
+        }
+        sess = _build_session("upload", meta, arr)
+        SESSIONS[session_id] = sess
+        return sess
+
+    # Rebuild exact built-in sample (never silently substitute Brutalist Pavilion!)
+    target_id = sample_id if (sample_id and sample_id in {s["id"] for s in SAMPLE_CATALOG}) else "architecture"
+    arr, meta = generate_sample(target_id)
+    sess = _build_session(target_id, meta, arr)
+    SESSIONS[session_id] = sess
+    return sess
 
 
 def _build_session(sample_id: str, meta: dict[str, Any], truth: np.ndarray) -> EngineSession:
@@ -178,6 +220,8 @@ class LoadSampleRequest(BaseModel):
 
 class DamageRequest(BaseModel):
     session_id: str = "default"
+    sample_id: str | None = None
+    truth_image_png: str | None = None
     keep_pct: float = Field(100.0, ge=2.0, le=100.0)
     gaussian_noise: float = Field(0.0, ge=0.0, le=0.8)
     salt_pepper: float = Field(0.0, ge=0.0, le=0.5)
@@ -191,6 +235,10 @@ class DamageRequest(BaseModel):
 
 class ReconstructStreamRequest(BaseModel):
     session_id: str = "default"
+    sample_id: str | None = None
+    truth_image_png: str | None = None
+    damage_config: dict[str, Any] | None = None
+    custom_mask_png: str | None = None
     algorithm: str = "soft_impute"  # soft_impute | hard_impute | auto_denoise
     rank: int = Field(24, ge=1, le=256)
     iterations: int = Field(32, ge=5, le=70)
@@ -271,7 +319,7 @@ async def upload_image(
 
 @app.post("/api/damage")
 async def apply_damage_route(req: DamageRequest) -> dict[str, Any]:
-    session = _get_session(req.session_id)
+    session = _get_session(req.session_id, sample_id=req.sample_id, truth_image_png=req.truth_image_png)
     h, w = session.truth.shape[:2]
 
     damaged, mask = apply_damage(
@@ -327,8 +375,9 @@ async def get_rank_reconstruction(
     session_id: str = Query("default"),
     k: int = Query(16, ge=1, le=300),
     source: str = Query("original"),
+    sample_id: str | None = Query(None),
 ) -> dict[str, Any]:
-    session = _get_session(session_id)
+    session = _get_session(session_id, sample_id=sample_id)
     cache = session.damaged_cache if source == "damaged" else session.truth_cache
     k_clamped = max(1, min(k, cache.max_rank))
     est = reconstruct_rank_k(cache, k_clamped)
@@ -359,8 +408,9 @@ async def get_eigen_layer(
     session_id: str = Query("default"),
     index: int = Query(1, ge=1, le=300),
     source: str = Query("original"),
+    sample_id: str | None = Query(None),
 ) -> dict[str, Any]:
-    session = _get_session(session_id)
+    session = _get_session(session_id, sample_id=sample_id)
     cache = session.damaged_cache if source == "damaged" else session.truth_cache
     idx = max(1, min(index, cache.max_rank))
     layer_vis, cum_img, sigma_val = reconstruct_eigen_layer(cache, idx)
@@ -385,8 +435,9 @@ async def compare_ranks(
     session_id: str = Query("default"),
     source: str = Query("original"),
     ranks: str | None = Query(None),
+    sample_id: str | None = Query(None),
 ) -> dict[str, Any]:
-    session = _get_session(session_id)
+    session = _get_session(session_id, sample_id=sample_id)
     cache = session.damaged_cache if source == "damaged" else session.truth_cache
     if ranks:
         parsed = [int(x.strip()) for x in ranks.split(",") if x.strip().isdigit()]
@@ -417,7 +468,35 @@ async def compare_ranks(
 
 @app.post("/api/reconstruct-stream")
 async def reconstruct_stream(req: ReconstructStreamRequest) -> StreamingResponse:
-    session = _get_session(req.session_id)
+    session = _get_session(req.session_id, sample_id=req.sample_id, truth_image_png=req.truth_image_png)
+
+    # Always apply supplied damage_config + custom mask so serverless cold-starts
+    # reconstruct the EXACT damaged image instead of an untouched default matrix.
+    if req.damage_config is not None:
+        cfg = req.damage_config
+        h, w = session.truth.shape[:2]
+        damaged, mask = apply_damage(
+            session.truth,
+            keep_pct=float(cfg.get("keep_pct", 100.0)),
+            gaussian_noise=float(cfg.get("gaussian_noise", 0.0)),
+            salt_pepper=float(cfg.get("salt_pepper", 0.0)),
+            scanlines=int(cfg.get("scanlines", 0)),
+            cloud_blobs=int(cfg.get("cloud_blobs", 0)),
+            redaction_bars=int(cfg.get("redaction_bars", 0)),
+            blocks=cfg.get("blocks") or [],
+            seed=int(cfg.get("seed", 42)),
+        )
+        if req.custom_mask_png:
+            brush_obs = _decode_custom_mask(req.custom_mask_png, h, w)
+            mask &= brush_obs
+            damaged[~mask] = 0.0
+        if not np.any(mask):
+            mask[h // 2, w // 2] = True
+            damaged[h // 2, w // 2] = session.truth[h // 2, w // 2]
+        session.damaged = damaged
+        session.mask = mask
+        session.last_noise_level = float(cfg.get("gaussian_noise", 0.0)) + float(cfg.get("salt_pepper", 0.0))
+
     auto_noise_aware = req.noise_aware or (session.last_noise_level > 0.03)
 
     async def event_generator():
@@ -459,9 +538,12 @@ async def reconstruct_stream(req: ReconstructStreamRequest) -> StreamingResponse
 
 
 @app.get("/api/matrix-entries")
-async def get_matrix_entries(session_id: str = Query("default")) -> JSONResponse:
+async def get_matrix_entries(
+    session_id: str = Query("default"),
+    sample_id: str | None = Query(None),
+) -> JSONResponse:
     """Return a crisp 8x6 slice of actual numeric matrix entries (Truth / Damaged / Recovered)."""
-    session = _get_session(session_id)
+    session = _get_session(session_id, sample_id=sample_id)
     h, w = session.truth.shape[:2]
     # Convert luminance to [-2, +2] sensor anomaly scale for intuitive scientific display
     def to_scalar(arr: np.ndarray) -> np.ndarray:
