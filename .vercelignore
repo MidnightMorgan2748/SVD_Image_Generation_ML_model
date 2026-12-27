@@ -1,0 +1,9 @@
+__pycache__
+.pytest_cache
+.venv
+.git
+tests
+*.pptx
+README.md
+requirements-dev.txt
+run.py

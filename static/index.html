@@ -1,0 +1,433 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>SVD Reality Engine — Reconstructing the World from Broken Data</title>
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Top Command Bar -->
+    <header class="topbar">
+      <div class="brand">
+        <div class="brand-mark" aria-hidden="true">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <rect x="3" y="4" width="5" height="16" rx="1"/>
+            <path d="M10 12h4M12 10l2 2-2 2"/>
+            <rect x="16" y="4" width="5" height="16" rx="1" stroke-opacity="0.55"/>
+          </svg>
+        </div>
+        <div>
+          <div class="brand-title">SVD Reality Engine <span class="tag">A = UΣVᵀ</span><span class="live-pill"><span class="live-dot"></span>LIVE</span></div>
+          <div class="brand-sub">Reconstructing missing &amp; corrupted data via Singular Value Decomposition</div>
+        </div>
+      </div>
+
+      <div class="preset-strip">
+        <span class="preset-label">Showcase</span>
+        <button class="pill-btn star" id="preset5pct" title="Keep only 5% of original pixels and reconstruct the entire image live!">5% Reality</button>
+        <button class="pill-btn" id="preset10pct" title="Reconstruct from 10% random pixels">10% Pixels</button>
+        <button class="pill-btn" id="presetSat" title="Cloud blobs and dead satellite scanlines">Cloud &amp; Stripes</button>
+        <button class="pill-btn" id="presetDoc" title="Partially erased/redacted document">Redacted Doc</button>
+        <button class="pill-btn" id="presetNoise" title="Heavy Gaussian noise denoised automatically by Gavish-Donoho">Auto Denoise</button>
+        <button class="pill-btn" id="presetBuild" title="Watch the image emerge one rank-1 eigen-layer at a time">Rank-1 Build</button>
+      </div>
+
+      <div class="top-actions">
+        <label class="btn" title="Upload any PNG/JPG/WebP image from your computer">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
+            <polyline points="17 8 12 3 7 8"/>
+            <line x1="12" y1="3" x2="12" y2="15"/>
+          </svg>
+          Upload
+          <input type="file" id="uploadInput" accept="image/*" hidden />
+        </label>
+        <button class="btn" id="exportBtn" title="Download Original | Damaged | Reconstructed comparison sheet">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
+            <polyline points="7 10 12 15 17 10"/>
+            <line x1="12" y1="15" x2="12" y2="3"/>
+          </svg>
+          Export Sheet
+        </button>
+      </div>
+    </header>
+
+    <!-- Sample Dataset Strip -->
+    <section class="samples-bar" id="samplesBar" aria-label="Sample datasets"></section>
+
+    <!-- Main 3-Column Studio -->
+    <main class="studio-grid">
+      <!-- Left Dock: Mode, Corruption & Algorithm -->
+      <aside class="panel">
+        <div>
+          <div class="section-title" style="margin-bottom:6px;">Engine Mode</div>
+          <div class="segmented" role="tablist">
+            <button class="seg-btn active" data-mode="complete">Complete</button>
+            <button class="seg-btn" data-mode="compress">Compress</button>
+            <button class="seg-btn" data-mode="layers">Layers</button>
+          </div>
+        </div>
+
+        <div class="divider"></div>
+
+        <!-- Interactive Canvas Destruction Toolkit -->
+        <div id="damageSection" style="display:flex; flex-direction:column; gap:10px;">
+          <div class="panel-header">
+            <span class="section-title">Destroy Reality</span>
+            <button class="btn btn-sm" id="resetDamageBtn">Reset</button>
+          </div>
+
+          <div class="tool-row">
+            <button class="tool-btn" id="toolNone" data-tool="none" title="Inspect & drag split slider">
+              <span>◫</span><span>Inspect</span>
+            </button>
+            <button class="tool-btn active" id="toolBrush" data-tool="brush" title="Paint directly on image to erase pixels">
+              <span>✎</span><span>Eraser</span>
+            </button>
+            <button class="tool-btn" id="toolBox" data-tool="box" title="Click and drag to cut out rectangular holes">
+              <span>⬚</span><span>Cutout</span>
+            </button>
+          </div>
+
+          <div class="control-group" id="brushSizeGroup">
+            <div class="control-label">
+              <span>Brush Radius</span>
+              <span class="control-val coral" id="brushSizeVal">14 px</span>
+            </div>
+            <input type="range" class="coral" id="brushSize" min="4" max="36" value="14" />
+          </div>
+
+          <div class="control-group">
+            <div class="control-label">
+              <span>Random Pixels Kept</span>
+              <span class="control-val cyan" id="keepPctVal">100%</span>
+            </div>
+            <input type="range" id="keepPct" min="2" max="100" value="100" />
+            <div class="chip-row">
+              <button class="chip" data-keep="2">2%</button>
+              <button class="chip" data-keep="5">5%</button>
+              <button class="chip" data-keep="10">10%</button>
+              <button class="chip" data-keep="25">25%</button>
+              <button class="chip" data-keep="50">50%</button>
+              <button class="chip active" data-keep="100">100%</button>
+            </div>
+          </div>
+
+          <div class="control-group">
+            <div class="control-label">
+              <span>Gaussian Noise (σ)</span>
+              <span class="control-val amber" id="gaussVal">0.00</span>
+            </div>
+            <input type="range" class="amber" id="gaussNoise" min="0" max="60" value="0" />
+          </div>
+
+          <div class="control-group">
+            <div class="control-label">
+              <span>Salt &amp; Pepper</span>
+              <span class="control-val amber" id="spVal">0%</span>
+            </div>
+            <input type="range" class="amber" id="spNoise" min="0" max="35" value="0" />
+          </div>
+
+          <div class="control-group">
+            <div class="control-label">
+              <span>Scanlines / Clouds / Redactions</span>
+              <span class="control-val coral" id="structLossVal">0 / 0 / 0</span>
+            </div>
+            <div style="display:grid; grid-template-columns:repeat(3,1fr); gap:6px;">
+              <button class="btn btn-sm" id="addScanBtn">+ Stripe</button>
+              <button class="btn btn-sm" id="addCloudBtn">+ Cloud</button>
+              <button class="btn btn-sm" id="addRedactBtn">+ Redact</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="divider"></div>
+
+        <!-- Solver Settings -->
+        <div id="solverSection" style="display:flex; flex-direction:column; gap:10px;">
+          <div class="section-title">SVD Solver</div>
+
+          <div class="algo-grid">
+            <button class="algo-option active" data-algo="soft_impute">
+              <span class="algo-dot"></span>
+              <div>
+                <div class="algo-name">Soft-Impute (SVT / ALS)</div>
+                <div class="algo-desc">Adaptive nuclear-norm completion &amp; FISTA</div>
+              </div>
+            </button>
+            <button class="algo-option" data-algo="hard_impute">
+              <span class="algo-dot"></span>
+              <div>
+                <div class="algo-name">Iterative Rank-k SVD</div>
+                <div class="algo-desc">Fast alternating low-rank projection</div>
+              </div>
+            </button>
+            <button class="algo-option" data-algo="auto_denoise">
+              <span class="algo-dot"></span>
+              <div>
+                <div class="algo-name">Gavish-Donoho Auto</div>
+                <div class="algo-desc">Optimal noise threshold τ = ω(β)·med(σ)</div>
+              </div>
+            </button>
+          </div>
+
+          <div class="control-group">
+            <div class="control-label">
+              <span>Target Rank (k)</span>
+              <span class="control-val cyan" id="solverRankVal">18</span>
+            </div>
+            <input type="range" id="solverRank" min="1" max="80" value="18" />
+          </div>
+
+          <div class="control-group">
+            <div class="control-label">
+              <span>Iterations</span>
+              <span class="control-val" id="itersVal">32</span>
+            </div>
+            <input type="range" id="itersSlider" min="8" max="60" value="32" />
+          </div>
+
+          <button class="btn btn-primary" id="reconstructBtn" style="padding:10px 14px; font-size:12.5px;">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2">
+              <polygon points="5 3 19 12 5 21 5 3"/>
+            </svg>
+            <span id="reconstructBtnText">Reconstruct Reality</span>
+          </button>
+
+          <div class="small-note" id="solverHint">
+            Tip: Paint directly on the image or click <strong>5% Reality</strong>, then watch Soft-Impute rebuild hidden structure iteration by iteration.
+          </div>
+        </div>
+      </aside>
+
+      <!-- Center Stage: Interactive Canvas & KPIs -->
+      <section class="panel stage-panel">
+        <div class="stage-toolbar">
+          <div class="view-tabs" role="tablist">
+            <button class="view-btn" data-view="damaged">Damaged</button>
+            <button class="view-btn active" data-view="split">Split</button>
+            <button class="view-btn" data-view="reconstructed">Reconstructed</button>
+            <button class="view-btn" data-view="error">Error Map</button>
+            <button class="view-btn" data-view="original">Original</button>
+          </div>
+
+          <div class="stage-toggles">
+            <select class="compact-select" id="splitBaseSelect" title="Left side of split view">
+              <option value="damaged">Split vs Damaged</option>
+              <option value="original">Split vs Original</option>
+            </select>
+            <label class="toggle-label" title="Highlight erased/missing pixels in coral">
+              <input type="checkbox" id="showMaskToggle" checked />
+              Mask
+            </label>
+          </div>
+        </div>
+
+        <div class="canvas-viewport" id="viewport">
+          <div class="reticle tl"></div>
+          <div class="reticle tr"></div>
+          <div class="reticle bl"></div>
+          <div class="reticle br"></div>
+          <div class="scan-beam"></div>
+          <div class="stage-stack" id="stageStack">
+            <img id="baseImg" class="stage-img" alt="Reconstruction viewport" draggable="false" />
+            <div id="splitTopWrap">
+              <img id="splitLeftImg" class="stage-img" alt="Comparison left layer" draggable="false" />
+            </div>
+            <img id="maskImg" class="stage-img" alt="Missing mask overlay" draggable="false" />
+            <canvas id="drawCanvas"></canvas>
+            <div class="split-handle visible" id="splitHandle">
+              <div class="split-knob">⇄</div>
+            </div>
+          </div>
+          <div class="stage-badge left" id="badgeLeft">Damaged</div>
+          <div class="stage-badge right" id="badgeRight">SVD Reconstructed</div>
+          <div class="stage-badge center hidden" id="badgeCenter">Original</div>
+          <div class="brush-hint" id="brushHint">Paint to erase pixels • Switch to Inspect to drag split slider</div>
+        </div>
+
+        <!-- Live Iteration Stream Progress -->
+        <div class="stream-bar">
+          <div class="stream-info">
+            <span id="statusText">Ready — <strong>Brutalist Pavilion</strong> loaded (192×256 RGB)</span>
+            <span id="iterTelemetry">Rank — • τ — • Missing RMSE —</span>
+          </div>
+          <div class="progress-track">
+            <div class="progress-fill" id="progressFill"></div>
+          </div>
+        </div>
+
+        <!-- 4-Tile KPI Strip -->
+        <div class="metrics-strip">
+          <div class="metric-card">
+            <div class="metric-k">PSNR Fidelity</div>
+            <div class="metric-v emerald" id="kpiPsnr">— dB</div>
+            <div class="metric-sub" id="kpiMissPsnr">Missing: — dB</div>
+          </div>
+          <div class="metric-card">
+            <div class="metric-k">SSIM Structure</div>
+            <div class="metric-v cyan" id="kpiSsim">—</div>
+            <div class="metric-sub" id="kpiAcc">Accuracy: —%</div>
+          </div>
+          <div class="metric-card">
+            <div class="metric-k" id="kpiDataLabel">Data Observed</div>
+            <div class="metric-v amber" id="kpiData">100%</div>
+            <div class="metric-sub" id="kpiRatio">Full matrix</div>
+          </div>
+          <div class="metric-card">
+            <div class="metric-k">Energy Captured</div>
+            <div class="metric-v" id="kpiEnergy">100%</div>
+            <div class="metric-sub" id="kpiRankSub">Active rank: —</div>
+          </div>
+        </div>
+
+        <!-- Context Scrubber for Compress / Layers modes -->
+        <div class="scrubber-box" id="compressScrubber">
+          <div class="scrubber-head">
+            <div class="inline-flex">
+              <span class="section-title">Real-Time Rank-k Scrubber</span>
+              <select class="compact-select" id="compressSource">
+                <option value="original">Decompose Original</option>
+                <option value="damaged">Decompose Damaged/Noisy</option>
+              </select>
+            </div>
+            <span class="control-val cyan" id="rankScrubVal">k = 12 / 192</span>
+          </div>
+          <input type="range" id="rankSlider" min="1" max="192" value="12" />
+          <div class="chip-row" id="rankQuickChips">
+            <button class="chip" data-rank="1">k=1</button>
+            <button class="chip" data-rank="3">k=3</button>
+            <button class="chip" data-rank="8">k=8</button>
+            <button class="chip" data-rank="16">k=16</button>
+            <button class="chip" data-rank="32">k=32</button>
+            <button class="chip" id="gdJumpChip" style="border-color:rgba(255,255,255,0.34); color:#f4f4f1;">GD*</button>
+            <button class="chip" data-rank="64">k=64</button>
+            <button class="chip" data-rank="max">Max</button>
+          </div>
+          <div class="desc-line" id="sampleDescLine"></div>
+        </div>
+
+        <div class="scrubber-box hidden" id="layersScrubber">
+          <div class="scrubber-head">
+            <div class="inline-flex">
+              <span class="section-title">Eigen-Layer σᵢ·uᵢ·vᵢᵀ</span>
+              <button class="btn btn-sm btn-primary" id="playLayersBtn">▶ Play Sum</button>
+              <button class="btn btn-sm" id="layerModeToggle">Show: Cumulative</button>
+            </div>
+            <span class="control-val amber" id="layerVal">i = 1 • σ₁ = —</span>
+          </div>
+          <input type="range" class="amber" id="layerSlider" min="1" max="60" value="1" />
+          <div class="desc-line">Each singular component adds a rank-1 outer product <span style="font-family:var(--font-mono); color:var(--ink-bright);">σᵢ uᵢ vᵢᵀ</span> summing from coarse global structure to fine detail.</div>
+        </div>
+      </section>
+
+      <!-- Right Telemetry Panel -->
+      <aside class="panel right-panel">
+        <div class="right-tabs" role="tablist">
+          <button class="seg-btn active" data-tab="spectrum">Spectrum</button>
+          <button class="seg-btn" data-tab="compare">Compare</button>
+          <button class="seg-btn" data-tab="math">Math</button>
+        </div>
+
+        <!-- TAB 1: Spectral Telemetry Charts -->
+        <div class="tab-pane active" id="tab-spectrum">
+          <div class="chart-card">
+            <div class="chart-head">
+              <span class="chart-title">Singular Value Spectrum (log₁₀ σᵢ)</span>
+              <span class="chart-legend">
+                <span><i class="legend-dot" style="background:#f4f4f1"></i>σᵢ</span>
+                <span><i class="legend-dot" style="background:#6e6e76"></i>GD τ</span>
+              </span>
+            </div>
+            <svg class="chart-svg" id="spectrumChart" viewBox="0 0 320 118"></svg>
+          </div>
+
+          <div class="chart-card">
+            <div class="chart-head">
+              <span class="chart-title">Cumulative Energy Captured (%)</span>
+              <span class="chart-legend" id="energyElbowLegend">90% @ k=—</span>
+            </div>
+            <svg class="chart-svg" id="energyChart" viewBox="0 0 320 118"></svg>
+          </div>
+
+          <div class="chart-card">
+            <div class="chart-head">
+              <span class="chart-title">Live Reconstruction Convergence</span>
+              <span class="chart-legend">
+                <span><i class="legend-dot" style="background:#f4f4f1"></i>PSNR</span>
+                <span><i class="legend-dot" style="background:#cf636b"></i>Miss RMSE</span>
+              </span>
+            </div>
+            <svg class="chart-svg" id="convergenceChart" viewBox="0 0 320 118"></svg>
+          </div>
+
+          <div class="chart-card">
+            <div class="chart-head">
+              <span class="chart-title">Compression vs Accuracy Trade-off</span>
+              <span class="chart-legend">PSNR vs % Stored</span>
+            </div>
+            <svg class="chart-svg" id="tradeoffChart" viewBox="0 0 320 118"></svg>
+          </div>
+        </div>
+
+        <!-- TAB 2: Side-by-Side Rank Compare -->
+        <div class="tab-pane" id="tab-compare">
+          <div class="panel-header">
+            <span class="section-title">Rank Quality Comparison</span>
+            <button class="btn btn-sm" id="refreshCompareBtn">Refresh</button>
+          </div>
+          <div class="small-note">Click any rank card to jump straight to it on the main viewport.</div>
+          <div class="compare-grid" id="compareGrid"></div>
+        </div>
+
+        <!-- TAB 3: Exact Math & Matrix Entries -->
+        <div class="tab-pane" id="tab-math">
+          <div class="formula-card">
+            <div id="liveFormula">A ≈ Uₖ · Σₖ · Vₖᵀ</div>
+            <div class="formula-dim" id="liveFormulaDim">192×256 ≈ (192×12)(12×12)(12×256)</div>
+          </div>
+
+          <div class="kv-grid" id="mathKvGrid">
+            <div class="kv-item"><div class="kv-k">Raw Params</div><div class="kv-v" id="mRaw">—</div></div>
+            <div class="kv-item"><div class="kv-k">SVD Params</div><div class="kv-v" id="mStored">—</div></div>
+            <div class="kv-item"><div class="kv-k">GD Optimal k*</div><div class="kv-v" id="mGdK">—</div></div>
+            <div class="kv-item"><div class="kv-k">GD Threshold <span style="text-transform:none;">τ</span></div><div class="kv-v" id="mGdTau">—</div></div>
+            <div class="kv-item"><div class="kv-k">Aspect <span style="text-transform:none;">β = m/n</span></div><div class="kv-v" id="mBeta">—</div></div>
+            <div class="kv-item"><div class="kv-k">Compression</div><div class="kv-v" id="mRatio">—</div></div>
+          </div>
+
+          <div class="theorem-note">
+            <strong>Eckart–Young–Mirsky Theorem:</strong> Truncating SVD to rank <em>k</em> gives the globally optimal Frobenius &amp; spectral-norm approximation among all rank-<em>k</em> matrices.
+          </div>
+
+          <div class="section-title">Top 10 Singular Values</div>
+          <div class="data-table-wrap">
+            <table class="data-table" id="sigmaTable">
+              <thead><tr><th>i</th><th>σᵢ</th><th>Mode %</th><th>Cum %</th></tr></thead>
+              <tbody></tbody>
+            </table>
+          </div>
+
+          <div class="panel-header">
+            <span class="section-title">Matrix Entries (Truth vs Recovered)</span>
+            <button class="btn btn-sm" id="refreshMatrixBtn">Inspect</button>
+          </div>
+          <div class="data-table-wrap">
+            <table class="data-table" id="entriesTable">
+              <thead><tr><th>(r,c)</th><th>Truth</th><th>Damaged</th><th>Recov.</th><th>|Err|</th></tr></thead>
+              <tbody></tbody>
+            </table>
+          </div>
+        </div>
+      </aside>
+    </main>
+  </div>
+
+  <div class="toast" id="toast"></div>
+  <script src="/static/app.js"></script>
+</body>
+</html>
