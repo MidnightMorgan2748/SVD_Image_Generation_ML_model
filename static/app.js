@@ -1116,7 +1116,6 @@ async function runPreset(name) {
   stopLayerAnim();
 
   if (name === "5pct") {
-    if (state.sampleId !== "architecture") await loadSample("architecture");
     state.damage = { ...state.damage, keep_pct: 5, gaussian_noise: 0, salt_pepper: 0, scanlines: 0, cloud_blobs: 0, redaction_bars: 0, blocks: [] };
     state.algorithm = "soft_impute";
     $("solverRank").value = 18;
@@ -1126,6 +1125,7 @@ async function runPreset(name) {
     syncAlgoButtons();
     syncDamageControls();
     clearBrushCanvas();
+    $("drawCanvas").style.opacity = "1";
     await applyDamageNow();
     state.view = "split";
     state.splitBase = "damaged";
